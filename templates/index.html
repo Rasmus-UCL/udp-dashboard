@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UDP Command Dashboard</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: #0f1117;
+      color: #e2e8f0;
+      min-height: 100vh;
+      padding: 1.5rem;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid #2d3748;
+    }
+
+    header h1 { font-size: 1.4rem; font-weight: 600; letter-spacing: 0.02em; }
+
+    #status {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.85rem;
+      color: #718096;
+    }
+
+    #status-dot {
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      background: #fc8181;
+      transition: background 0.3s;
+    }
+
+    #status-dot.connected { background: #68d391; }
+
+    #stats {
+      font-size: 0.8rem;
+      color: #718096;
+      margin-bottom: 1rem;
+    }
+
+    #devices {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+      gap: 1rem;
+    }
+
+    .device-card {
+      background: #1a202c;
+      border: 1px solid #2d3748;
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .device-header {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      padding: 0.75rem 1rem;
+      background: #2d3748;
+      border-bottom: 1px solid #4a5568;
+    }
+
+    .device-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: #68d391;
+      flex-shrink: 0;
+    }
+
+    .device-id {
+      font-weight: 600;
+      font-size: 0.95rem;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .device-count {
+      font-size: 0.75rem;
+      color: #718096;
+      background: #1a202c;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+    }
+
+    .command-list {
+      list-style: none;
+      overflow-y: auto;
+      max-height: 280px;
+      padding: 0.25rem 0;
+    }
+
+    .command-list li {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-items: baseline;
+      gap: 0.5rem;
+      padding: 0.45rem 1rem;
+      font-size: 0.85rem;
+      border-bottom: 1px solid #2d374840;
+      animation: fadeIn 0.2s ease;
+    }
+
+    .command-list li:last-child { border-bottom: none; }
+
+    .command-list li.new { background: #2d374866; }
+
+    .cmd-text {
+      font-family: 'Courier New', monospace;
+      color: #90cdf4;
+      word-break: break-all;
+    }
+
+    .cmd-time {
+      font-size: 0.75rem;
+      color: #4a5568;
+      white-space: nowrap;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(-4px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    #empty-state {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 4rem 1rem;
+      color: #4a5568;
+    }
+
+    #empty-state p { margin-top: 0.5rem; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>UDP Command Dashboard</h1>
+    <div id="status">
+      <span id="status-dot"></span>
+      <span id="status-text">Connecting…</span>
+    </div>
+  </header>
+  <div id="stats">Devices: <b id="device-count">0</b> &nbsp;|&nbsp; Total events: <b id="event-count">0</b></div>
+  <div id="devices">
+    <div id="empty-state">
+      <strong>No devices yet</strong>
+      <p>Send a UDP packet to port 9000 to get started.</p>
+    </div>
+  </div>
+
+  <script>
+    const WS_URL = `ws://${location.hostname}:8765`;
+    const devicesEl = document.getElementById('devices');
+    const emptyEl = document.getElementById('empty-state');
+    const statusDot = document.getElementById('status-dot');
+    const statusText = document.getElementById('status-text');
+    const deviceCountEl = document.getElementById('device-count');
+    const eventCountEl = document.getElementById('event-count');
+
+    let totalEvents = 0;
+    const deviceMap = {}; // device_id -> { listEl, countEl, count }
+
+    function formatTime(isoStr) {
+      const d = new Date(isoStr);
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    }
+
+    function updateStats() {
+      deviceCountEl.textContent = Object.keys(deviceMap).length;
+      eventCountEl.textContent = totalEvents;
+    }
+
+    function ensureCard(deviceId) {
+      if (deviceMap[deviceId]) return deviceMap[deviceId];
+
+      emptyEl.style.display = 'none';
+
+      const card = document.createElement('div');
+      card.className = 'device-card';
+      card.id = `card-${CSS.escape(deviceId)}`;
+
+      const header = document.createElement('div');
+      header.className = 'device-header';
+      header.innerHTML = `
+        <span class="device-dot"></span>
+        <span class="device-id" title="${deviceId}">${deviceId}</span>
+        <span class="device-count" id="cnt-${CSS.escape(deviceId)}">0</span>
+      `;
+
+      const list = document.createElement('ul');
+      list.className = 'command-list';
+
+      card.appendChild(header);
+      card.appendChild(list);
+      devicesEl.appendChild(card);
+
+      const entry = { listEl: list, countEl: card.querySelector(`#cnt-${CSS.escape(deviceId)}`), count: 0 };
+      deviceMap[deviceId] = entry;
+      return entry;
+    }
+
+    function addEntry(deviceId, entry, highlight = true) {
+      const dev = ensureCard(deviceId);
+      dev.count++;
+      totalEvents++;
+      dev.countEl.textContent = dev.count;
+
+      const li = document.createElement('li');
+      if (highlight) li.classList.add('new');
+      li.innerHTML = `<span class="cmd-text">${escHtml(entry.command)}</span><span class="cmd-time">${formatTime(entry.ts)}</span>`;
+      dev.listEl.prepend(li);
+
+      if (highlight) {
+        setTimeout(() => li.classList.remove('new'), 800);
+      }
+
+      // Trim list to MAX_HISTORY visually
+      while (dev.listEl.children.length > 100) {
+        dev.listEl.removeChild(dev.listEl.lastChild);
+      }
+
+      updateStats();
+    }
+
+    function escHtml(str) {
+      return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function connect() {
+      const ws = new WebSocket(WS_URL);
+
+      ws.onopen = () => {
+        statusDot.classList.add('connected');
+        statusText.textContent = 'Connected';
+      };
+
+      ws.onmessage = (e) => {
+        const msg = JSON.parse(e.data);
+        if (msg.type === 'snapshot') {
+          for (const [deviceId, history] of Object.entries(msg.devices)) {
+            // history is newest-first from the server
+            [...history].reverse().forEach(entry => addEntry(deviceId, entry, false));
+          }
+        } else if (msg.type === 'event') {
+          addEntry(msg.device_id, msg.entry, true);
+        }
+      };
+
+      ws.onclose = () => {
+        statusDot.classList.remove('connected');
+        statusText.textContent = 'Reconnecting…';
+        setTimeout(connect, 2000);
+      };
+
+      ws.onerror = () => ws.close();
+    }
+
+    connect();
+  </script>
+</body>
+</html>
